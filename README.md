@@ -93,7 +93,7 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 - `POST /api/agents/{id}/execute`：执行工具或真实模型调用，并记录执行日志。
 - `GET /api/agents/{id}/executions`：查看执行历史。
 
-当前只提供 `calculator` 和 `time_query` 两个白名单工具。计算器使用 AST 安全解析，不支持 Shell、任意 Python、网络或文件系统调用。前端智能体中心：http://localhost:5173/agents
+当前提供 `calculator`、`time_query` 和 `weather_nationwide` 三个白名单工具。`time_query` 默认返回北京时间，也支持 IANA 时区；天气查询使用 Open-Meteo 实时接口。城市/省份天气由智能体对话内部解析并映射到省会，`weather_nationwide` 通过一次批量请求返回 34 个省级区域代表城市的当前天气。工具不支持 Shell、任意 Python 或文件系统调用。前端智能体中心：http://localhost:5173/agents
 
 ## 启动前端
 

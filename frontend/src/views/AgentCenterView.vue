@@ -29,6 +29,7 @@ const models = ref<ModelConfigResponse[]>([])
 const selected = ref<string[]>([])
 const name = ref('我的工作助手')
 const description = ref('一个可调用安全内置工具的个人助手')
+const createModelId = ref<string | null>(null)
 const input = ref('2 + 3 * 4')
 const loading = ref(false)
 
@@ -65,9 +66,38 @@ const editForm = ref({
 })
 const editLoading = ref(false)
 
-const load = async () => { [agents.value, tools.value, models.value] = await Promise.all([listAgents(), listTools(), listModels()]) }
-const create = async () => { loading.value = true; try { await createAgent({ name: name.value, description: description.value, system_prompt: '你是一个可靠的个人工作助手。', tools: selected.value }); await load(); ElMessage.success('智能体已创建') } catch { ElMessage.error('创建失败，请检查登录状态') } finally { loading.value = false } }
-const run = async (agent: AgentResponse, tool: string) => { try { const result = await executeAgent(agent.id, { input_text: input.value, tool_name: tool, tool_arguments: tool === 'calculator' ? { expression: input.value } : {} }); ElMessage.success(`${tool} 执行结果：${result.output_text || ''}`) } catch { ElMessage.error('执行失败：请确认工具已绑定') } }
+const load = async () => {
+  ;[agents.value, tools.value, models.value] = await Promise.all([listAgents(), listTools(), listModels()])
+  if (!createModelId.value) createModelId.value = models.value.find((model) => model.is_default && model.is_enabled)?.id || null
+}
+const create = async () => { loading.value = true; try { await createAgent({ name: name.value, description: description.value, system_prompt: '你是一个可靠的个人工作助手。', model_config_id: createModelId.value, tools: selected.value }); await load(); ElMessage.success('智能体已创建并接入模型') } catch { ElMessage.error('创建失败，请检查模型配置和登录状态') } finally { loading.value = false } }
+const run = async (agent: AgentResponse, tool: string) => {
+  const toolArguments = tool === 'calculator'
+    ? { expression: input.value }
+    : tool === 'time_query'
+      ? { timezone: 'Asia/Shanghai' }
+    : {}
+  try {
+    const result = await executeAgent(agent.id, { input_text: input.value, tool_name: tool, tool_arguments: toolArguments })
+    if (tool === 'time_query' || tool === 'weather_nationwide') {
+      let output = result.output_text || ''
+      try {
+        const data = JSON.parse(output)
+        if (tool === 'time_query' && data.formatted_time) {
+          output = `北京时间：${data.formatted_time}\n时区：${data.timezone}\nISO 时间：${data.iso_time}`
+        } else {
+          output = JSON.stringify(data, null, 2)
+        }
+      } catch { /* 保留原始结果 */ }
+      const title = tool === 'time_query' ? '当前北京时间' : '全国实时天气'
+      await ElMessageBox.alert(output, title, { confirmButtonText: '关闭', customClass: 'tool-result-dialog' })
+    } else {
+      ElMessage.success(`${tool} 执行结果：${result.output_text || ''}`)
+    }
+  } catch (error: any) {
+    ElMessage.error(error?.response?.data?.detail || '执行失败，请确认工具已绑定且参数有效')
+  }
+}
 const remove = async (agent: AgentResponse) => { try { await ElMessageBox.confirm(`确定删除智能体"${agent.name}"吗？`, '确认删除', { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' }); await deleteAgent(agent.id); await load(); ElMessage.success('智能体已删除') } catch (error: any) { if (error !== 'cancel' && error !== 'close') ElMessage.error(error?.response?.data?.detail || '删除失败') } }
 
 // 对话相关方法
@@ -96,6 +126,11 @@ const selectConversation = async (conversationId: string) => {
 
 const sendMessage = async () => {
   if (!selectedAgent.value || !currentConversation.value || !messageInput.value.trim() || sending.value) return
+  const directToolRequest = /天气|气温|温度|下雨|降雨|风速|湿度|现在几点|几点了|当前时间|北京时间|当地时间/.test(messageInput.value)
+  if (!models.value.some((model) => model.is_enabled) && !directToolRequest) {
+    ElMessage.warning('请先在模型中心配置并启用模型')
+    return
+  }
   
   const content = messageInput.value.trim()
   messageInput.value = ''
@@ -218,6 +253,10 @@ onMounted(load)
             <h2>创建智能体</h2>
             <el-input v-model="name" placeholder="名称" />
             <el-input v-model="description" class="agent-input" placeholder="描述" />
+            <el-select v-model="createModelId" placeholder="使用 AI 助手默认模型" clearable>
+              <el-option v-for="model in models.filter((item) => item.is_enabled)" :key="model.id" :label="`${model.name} · ${model.model_name}`" :value="model.id" />
+            </el-select>
+            <p class="agent-hint">不选择时，自动使用 AI 助手的默认模型。</p>
             <p class="agent-label">绑定安全工具</p>
             <el-checkbox-group v-model="selected">
               <el-checkbox v-for="tool in tools" :key="tool.name" :label="tool.name">
@@ -243,9 +282,10 @@ onMounted(load)
                 <small>v{{ agent.version }} · {{ agent.tools.length ? agent.tools.join('、') : '仅模型对话' }}</small>
               </div>
               <div class="agent-actions">
-                <el-input v-model="input" size="small" placeholder="工具参数/算式" />
+                <el-input v-model="input" size="small" placeholder="算式或城市名称" />
                 <el-button v-if="agent.tools.includes('calculator')" size="small" @click="run(agent, 'calculator')">计算</el-button>
                 <el-button v-if="agent.tools.includes('time_query')" size="small" @click="run(agent, 'time_query')">查时间</el-button>
+                <el-button v-if="agent.tools.includes('weather_nationwide')" size="small" @click="run(agent, 'weather_nationwide')">全国天气</el-button>
                 <el-button type="primary" link size="small" @click="selectAgent(agent)">对话</el-button>
                 <el-button type="info" link size="small" @click="showExecutionHistory(agent)">记录</el-button>
                 <el-button type="warning" link size="small" @click="openEditDialog(agent)">编辑</el-button>
@@ -285,6 +325,9 @@ onMounted(load)
             <div v-else class="chat-container">
               <header class="chat-header">
                 <h2>{{ currentConversation.title }}</h2>
+                <router-link v-if="!models.some((model) => model.is_enabled)" class="model-link" to="/models">
+                  先配置模型 →
+                </router-link>
               </header>
               
               <div class="message-box">
@@ -312,8 +355,9 @@ onMounted(load)
                   :disabled="sending"
                   placeholder="输入消息..."
                   rows="3"
+                  @keydown.enter.exact.prevent="sendMessage"
                 ></textarea>
-                <el-button type="primary" :loading="sending" :disabled="!messageInput.trim()">
+                <el-button native-type="submit" type="primary" :loading="sending" :disabled="!messageInput.trim()">
                   发送
                 </el-button>
               </form>

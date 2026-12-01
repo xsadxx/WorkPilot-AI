@@ -11,7 +11,7 @@ from app.db.session import get_db
 from app.models import Agent, AgentConversation, AgentExecution, AgentMessage, AgentVersion, ModelConfig, ToolExecutionLog, User, Workspace, WorkspaceMember
 from app.schemas.agent import AgentConversationCreate, AgentConversationDetailResponse, AgentConversationResponse, AgentCreate, AgentExecutionRequest, AgentExecutionResponse, AgentMessageCreate, AgentMessageResponse, AgentResponse, AgentUpdate, ToolResponse
 from app.services.model_service import stream_chat
-from app.tools.registry import execute_tool, list_tools
+from app.tools.registry import detect_builtin_request, execute_tool, list_tools, lookup_weather
 
 router = APIRouter(prefix="/agents", tags=["agents"])
 tools_router = APIRouter(prefix="/tools", tags=["tools"])
@@ -56,6 +56,25 @@ def agent_model(agent: Agent, workspace: Workspace, db: Session) -> ModelConfig:
     if config is None:
         raise HTTPException(status_code=503, detail="请先为智能体配置并启用模型")
     return config
+
+
+def format_builtin_result(tool_name: str, result: object) -> str:
+    if tool_name == "time_query":
+        data = result if isinstance(result, dict) else {}
+        return f"北京时间：{data.get('formatted_time', '未知')}\n时区：{data.get('timezone', 'Asia/Shanghai')}"
+    if tool_name == "weather_lookup":
+        data = result if isinstance(result, dict) else {}
+        return (
+            f"{data.get('location', '未知地点')}实时天气：{data.get('condition', '未知')}，"
+            f"温度 {data.get('temperature', '未知')}{data.get('temperature_unit', '°C')}，"
+            f"湿度 {data.get('humidity', '未知')}{data.get('humidity_unit', '')}，"
+            f"风速 {data.get('wind_speed', '未知')} {data.get('wind_speed_unit', 'km/h')}。\n"
+            f"数据时间：{data.get('observed_at', '未知')}（{data.get('source', '天气服务')}）"
+        )
+    if tool_name == "weather_nationwide" and isinstance(result, dict):
+        rows = [f"{item.get('region', item.get('city', '未知'))}：{item.get('condition', '未知')}，{item.get('temperature', '未知')}°C" for item in result.get('cities', []) if "error" not in item]
+        return f"全国实时天气已获取：{result.get('successful', 0)}/{result.get('count', 0)} 个省级区域成功。\n" + "\n".join(rows)
+    return json.dumps(result, ensure_ascii=False)
 
 
 @tools_router.get("", response_model=list[ToolResponse])
@@ -135,7 +154,10 @@ def stream_agent_message(agent_id: str, conversation_id: str, payload: AgentMess
     workspace, _ = current; agent = get_agent(agent_id, workspace, db)
     if not agent.is_enabled:
         raise HTTPException(status_code=400, detail="智能体已停用")
-    conversation = get_conversation(conversation_id, agent, workspace, user, db); config = agent_model(agent, workspace, db)
+    conversation = get_conversation(conversation_id, agent, workspace, user, db)
+    allowed_tools = set(json.loads(agent.tools_json or "[]"))
+    builtin_request = detect_builtin_request(payload.content, allowed_tools)
+    config = agent_model(agent, workspace, db) if builtin_request is None else None
     db.add(AgentMessage(workspace_id=workspace.id, conversation_id=conversation.id, role="user", content=payload.content))
     if conversation.title == "新对话": conversation.title = payload.content.strip().replace("\n", " ")[:32] or "新对话"
     conversation.updated_at = datetime.now(timezone.utc); db.commit()
@@ -146,9 +168,15 @@ def stream_agent_message(agent_id: str, conversation_id: str, payload: AgentMess
         parts: list[str] = []; token_count: int | None = None
         try:
             yield f"data: {json.dumps({'type': 'start', 'conversation_id': conversation.id}, ensure_ascii=False)}\n\n"
-            for delta, usage in stream_chat(config, messages):
-                if delta: parts.append(delta); yield f"data: {json.dumps({'type': 'delta', 'content': delta}, ensure_ascii=False)}\n\n"
-                if usage is not None: token_count = usage
+            if builtin_request is not None:
+                tool_name, arguments = builtin_request
+                result = lookup_weather(arguments) if tool_name == "weather_lookup" else execute_tool(tool_name, arguments)
+                parts.append(format_builtin_result(tool_name, result))
+                yield f"data: {json.dumps({'type': 'delta', 'content': parts[-1]}, ensure_ascii=False)}\n\n"
+            else:
+                for delta, usage in stream_chat(config, messages):
+                    if delta: parts.append(delta); yield f"data: {json.dumps({'type': 'delta', 'content': delta}, ensure_ascii=False)}\n\n"
+                    if usage is not None: token_count = usage
             content = "".join(parts)
             if content:
                 db.add(AgentMessage(workspace_id=workspace.id, conversation_id=conversation.id, role="assistant", content=content, token_count=token_count)); conversation.updated_at = datetime.now(timezone.utc); db.commit()

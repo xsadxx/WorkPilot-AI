@@ -47,7 +47,7 @@ Browser
 
 - 新增 `agents`、`agent_versions`、`agent_executions`、`tool_execution_logs`，所有业务记录按 `workspace_id` 隔离。
 - 智能体配置变更会生成递增版本；执行结果与工具调用参数、结果和状态可追踪。
-- 内置工具采用显式注册表，只允许 `calculator` 和 `time_query`；计算器基于 AST 白名单解析，拒绝函数调用、属性访问、导入、Shell 和任意代码执行。
+- 内置工具采用显式注册表，当前提供 `calculator`、`time_query` 和 `weather_nationwide`；时间工具默认使用 `Asia/Shanghai`，计算器基于 AST 白名单解析。城市/省份天气由智能体对话内部解析并映射到省会，全国天气通过一次批量请求查询 34 个省级区域代表城市，均拒绝 Shell、任意代码和文件系统调用。
 - 智能体可绑定内置工具，也可绑定当前 Workspace 的模型配置；没有模型配置时返回 `503`，不使用 Mock。
 
 ## Sprint 4 对话扩展

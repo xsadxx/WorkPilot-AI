@@ -81,7 +81,7 @@ export interface AgentConversationResponse { id: string; agent_id: string; title
 export interface AgentConversationDetail extends AgentConversationResponse { messages: AgentMessageResponse[] }
 export async function listTools(): Promise<ToolResponse[]> { return (await apiClient.get<ToolResponse[]>('/tools')).data }
 export async function listAgents(): Promise<AgentResponse[]> { return (await apiClient.get<AgentResponse[]>('/agents')).data }
-export async function createAgent(payload: { name: string; description: string; system_prompt: string; tools: string[] }): Promise<AgentResponse> { return (await apiClient.post<AgentResponse>('/agents', payload)).data }
+export async function createAgent(payload: { name: string; description: string; system_prompt: string; model_config_id?: string | null; tools: string[] }): Promise<AgentResponse> { return (await apiClient.post<AgentResponse>('/agents', payload)).data }
 export async function deleteAgent(id: string): Promise<void> { await apiClient.delete(`/agents/${id}`) }
 export async function updateAgent(id: string, payload: { name: string; description: string; system_prompt: string; model_config_id?: string | null; tools: string[]; is_enabled: boolean }): Promise<AgentResponse> { return (await apiClient.patch<AgentResponse>(`/agents/${id}`, payload)).data }
 export async function executeAgent(id: string, payload: { input_text: string; tool_name?: string; tool_arguments?: Record<string, unknown> }): Promise<AgentExecutionResponse> { return (await apiClient.post<AgentExecutionResponse>(`/agents/${id}/execute`, payload)).data }
